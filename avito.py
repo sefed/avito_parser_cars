@@ -1,4 +1,5 @@
 import re
+from datetime import datetime, timezone
 from dataclasses import dataclass, field, replace
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
@@ -7,7 +8,7 @@ from bs4 import BeautifulSoup, Tag
 
 AVITO_HOSTS = {"avito.ru", "www.avito.ru", "m.avito.ru"}
 ITEM = '[data-marker="item"]'
-DESCRIPTION = '[data-marker="item-description/text"], [itemprop="description"]'
+DESCRIPTION = '[data-marker="item-description/text"], [data-marker="item-view/item-description"], [itemprop="description"]'
 EMPTY = '[data-marker="catalog-serp/empty"], [data-marker="catalog-empty"]'
 DETAIL = f'[data-marker="item-view/title-info"], [data-marker="item-view/item-params"], {DESCRIPTION}'
 BLOCKED = (
@@ -34,10 +35,22 @@ CAR_FIELDS = {
     "количество владельцев": "owners",
     "владельцев по птс": "owners",
     "состояние": "condition",
+    "модификация": "modification",
+    "комплектация": "trim",
+    "руль": "steering_wheel",
+    "vin или номер кузова": "vin",
+    "vin": "vin",
+    "птс": "vehicle_passport",
+    "обмен": "exchange",
+    "растаможен": "customs",
 }
 
 
 class ParseError(Exception):
+    pass
+
+
+class AccessBlocked(ParseError):
     pass
 
 
@@ -53,6 +66,15 @@ class Listing:
     description: str | None = None
     characteristics: dict[str, str] = field(default_factory=dict)
     photo_urls: list[str] = field(default_factory=list)
+    parameters: dict[str, str] = field(default_factory=dict)
+    equipment: dict[str, list[str]] = field(default_factory=dict)
+    seller: dict[str, str] = field(default_factory=dict)
+    published_at: str | None = None
+    views: int | None = None
+    latitude: float | None = None
+    longitude: float | None = None
+    specification_url: str | None = None
+    detail_fetched_at: str | None = None
 
 
 def is_avito(url: str) -> bool:
@@ -94,6 +116,9 @@ def read_price(node: Tag) -> int | None:
     amount = number(value(price))
     if amount is not None:
         return amount
+    amount = number(value(node.select_one('meta[property="product:price:amount"]')))
+    if amount is not None:
+        return amount
     price = node.select_one('[data-marker="item-price"], [data-marker="item-view/item-price"]')
     return matched_number(RUBLES, value(price))
 
@@ -104,7 +129,7 @@ def checked_page(html: str) -> BeautifulSoup:
     if any(phrase in heading for phrase in BLOCKED) or soup.select_one(
         '[data-marker="captcha"], form[action*="captcha"]'
     ):
-        raise ParseError("Авито показал страницу ограничения доступа или CAPTCHA.")
+        raise AccessBlocked("Авито показал страницу ограничения доступа или CAPTCHA.")
     return soup
 
 
@@ -112,7 +137,14 @@ def parse_search(html: str, url: str) -> tuple[list[Listing], str | None]:
     soup = checked_page(html)
     listings = {}
     for card in soup.select(ITEM):
-        link = card.select_one('a[data-marker="item-title"][href], a[itemprop="url"][href]')
+        # A selector list follows DOM order, not selector priority. Gallery
+        # links can also have itemprop="url" and appear before the title.
+        link = card.select_one('a[data-marker="item-title"][href]')
+        if link is None:
+            link = next((candidate for candidate in card.select('a[itemprop="url"][href]')
+                         if candidate.select_one('[itemprop="name"], h2, h3')), None)
+        if link is None:
+            link = card.select_one('a[itemprop="url"][href]')
         if link is None:
             continue
         target = absolute_url(url, link["href"])
@@ -123,7 +155,11 @@ def parse_search(html: str, url: str) -> tuple[list[Listing], str | None]:
         item_id = str(card.get("data-item-id", ""))
         if not item_id.isascii() or not item_id.isdigit():
             item_id = suffix[1] if suffix else ""
-        title = value(link.select_one('[itemprop="name"]')) or value(link) or link.get("title", "").strip()
+        title = (value(link.select_one('[itemprop="name"], h2, h3'))
+                 or value(card.select_one('[itemprop="name"], h2, h3'))
+                 or link.get("title", "").strip() or value(link))
+        if re.fullmatch(r"(?:ещ[её]\s+)?\+?\s*\d+\s+фото", title, re.IGNORECASE):
+            title = ""
         if not item_id or not title or "/avtomobili/" not in parts.path.casefold():
             continue
         snippets = " ".join(value(node) for node in card.select(
@@ -147,20 +183,111 @@ def parse_search(html: str, url: str) -> tuple[list[Listing], str | None]:
     return list(listings.values()), next_url if next_url and is_avito(next_url) else None
 
 
+def read_parameters(soup):
+    parameters = {}
+    for row in soup.select(
+        '[data-marker="item-view/item-params"] li, '
+        '[data-marker="item-view/item-params-item"], '
+        '[data-marker="item-view/item-params"] dt'
+    ):
+        if row.name == "dt":
+            label = value(row).rstrip(": ")
+            raw = value(row.find_next_sibling("dd"))
+        else:
+            label, separator, raw = value(row).partition(":")
+            if not separator:
+                continue
+        label = " ".join(label.split()).rstrip(":")
+        raw = " ".join(raw.split())
+        if label and raw:
+            if label in parameters and raw != parameters[label]:
+                parameters[label] += f"; {raw}"
+            else:
+                parameters[label] = raw
+    return parameters
+
+
+def read_equipment(soup):
+    equipment = {}
+    for group in soup.select('[data-marker="item-view/item-advanced-params-group"]'):
+        title = value(group.select_one('[data-marker="item-view/item-advanced-params-group-title"]'))
+        if not title:
+            continue
+        items = equipment.setdefault(title, [])
+        for row in group.select('[data-marker="item-view/item-advanced-params-group-list"] li'):
+            text = value(row)
+            if text and text not in items:
+                items.append(text)
+        if not items:
+            equipment.pop(title, None)
+    return equipment
+
+
+def read_seller(soup, url):
+    block = soup.select_one('[data-marker="item-view/seller-info"]')
+    if block is None:
+        return {}
+    seller = {}
+    selectors = {
+        "name": '[data-marker="seller-info/name"]',
+        "type": '[data-marker="seller-info/label"]',
+        "rating": '[itemprop="ratingValue"]',
+        "reviews": '[data-marker="rating-caption/rating"], [itemprop="reviewCount"]',
+    }
+    for key, selector in selectors.items():
+        text = value(block.select_one(selector))
+        if text:
+            seller[key] = text
+    contact = block.select_one('[data-marker="seller-info/contact-person"]')
+    if contact:
+        text = value(contact).removeprefix("Контактное лицо").strip()
+        if text:
+            seller["contact_person"] = text
+    link = block.select_one('a[data-marker="seller-link/link"][href], [data-marker="seller-info/name"] a[href]')
+    if link:
+        target = absolute_url(url, link["href"])
+        if is_avito(target):
+            parts = urlsplit(target)
+            seller["url"] = urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
+    return seller
+
+
+def read_location(soup):
+    address = value(soup.select_one('[data-marker="item-view/item-address"], [itemprop="address"]'))
+    if address:
+        return address
+    # Current Avito address markup has no stable data-marker. Its section heading
+    # and the first span after it provide an alternative to hashed CSS classes.
+    for heading in soup.select("h2, h3"):
+        if value(heading).casefold() == "расположение":
+            section = heading.find_next_sibling()
+            if section:
+                return value(section.select_one("span"))
+    return ""
+
+
+def coordinate(soup, attribute, maximum):
+    node = soup.select_one(f"[{attribute}]")
+    if node:
+        try:
+            result = float(node[attribute])
+            return result if -maximum <= result <= maximum else None
+        except (ValueError, TypeError):
+            pass
+    return None
+
+
 def parse_detail(html: str, listing: Listing) -> Listing:
     soup = checked_page(html)
     if not soup.select_one(DETAIL) and not soup.select_one('[itemprop="price"]'):
         raise ParseError("Разметка карточки объявления не распознана.")
 
-    characteristics = {}
+    parameters = read_parameters(soup)
+    characteristics = dict(listing.characteristics)
     year = listing.year
     mileage = listing.mileage_km
-    for row in soup.select('[data-marker="item-view/item-params"] li, li[data-marker="item-view/item-params-item"]'):
-        label, separator, raw = value(row).partition(":")
-        label = label.strip().casefold()
-        raw = raw.strip()
-        if not separator or not raw:
-            continue
+    for label, raw in parameters.items():
+        label = label.casefold()
         if label in CAR_FIELDS:
             characteristics[CAR_FIELDS[label]] = raw
         elif label in {"год выпуска", "год"}:
@@ -175,7 +302,8 @@ def parse_detail(html: str, listing: Listing) -> Listing:
     photos = []
     for image in soup.select(
         'meta[property="og:image"], [data-marker^="image-frame"] img, '
-        '[data-marker^="item-view/gallery"] img, [data-marker^="gallery-frame"] img'
+        '[data-marker^="item-view/gallery"] img, [data-marker="item-view/main-gallery"] img, '
+        '[data-marker^="gallery-frame"] img'
     ):
         href = image.get("data-src") or image.get("src") or image.get("content")
         if href:
@@ -183,13 +311,40 @@ def parse_detail(html: str, listing: Listing) -> Listing:
             if target.startswith(("https://", "http://")) and target not in photos:
                 photos.append(target)
     price = read_price(soup)
+    description_node = soup.select_one(DESCRIPTION)
+    description = ((description_node.get("content") or description_node.get_text("\n", strip=True)).strip()
+                   if description_node else "")
+    publication = soup.select_one('meta[itemprop="datePublished"], time[datetime], [data-marker="item-view/item-date"]')
+    published_at = (publication.get("datetime") or value(publication)).strip(" ·\n\r\t") if publication else None
+    views_node = soup.select_one(
+        '[data-marker="item-view/total-views"], [data-marker="item-view/views"], '
+        '[data-marker="item-view/item-views"], [data-marker="item-view/view-count"]'
+    )
+    views = matched_number(re.compile(r"([0-9][0-9\s]*)"), value(views_node))
+    specs = soup.select_one('a[data-marker="item-specification-button"][href]')
+    specification_url = absolute_url(listing.url, specs["href"]) if specs else None
+    if specification_url and not is_avito(specification_url):
+        specification_url = None
+    if specification_url:
+        parts = urlsplit(specification_url)
+        specification_url = urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
     return replace(
         listing,
+        title=value(soup.select_one('meta[property="og:title"]')) or value(soup.select_one("h1")) or listing.title,
         price_rub=price if price is not None else listing.price_rub,
         year=year,
         mileage_km=mileage,
-        location=value(soup.select_one('[data-marker="item-view/item-address"]')) or listing.location,
-        description=value(soup.select_one(DESCRIPTION)) or None,
+        location=read_location(soup) or listing.location,
+        description=description or listing.description,
         characteristics=characteristics,
-        photo_urls=photos,
+        photo_urls=photos or listing.photo_urls,
+        parameters=parameters or listing.parameters,
+        equipment=read_equipment(soup) or listing.equipment,
+        seller=read_seller(soup, listing.url) or listing.seller,
+        published_at=published_at or listing.published_at,
+        views=views if views is not None else listing.views,
+        latitude=coordinate(soup, "data-map-lat", 90),
+        longitude=coordinate(soup, "data-map-lon", 180),
+        specification_url=specification_url or listing.specification_url,
+        detail_fetched_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
     )

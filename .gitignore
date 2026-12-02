@@ -6,6 +6,7 @@ __pycache__/
 .env.*
 !/.env.example
 /output/
+/.browser-profile/
 /backup_chats/
 /avito-search.html
 /avito-search_files/
