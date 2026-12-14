@@ -10,12 +10,22 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from avito import Listing
-from main import main
+from main import main, postgres_dsn_for
 from postgres_storage import PostgresStorageError, SyncResult, _source_rows, sync_postgres
 from storage import save
 
 
 class PostgresTests(unittest.TestCase):
+    def test_dsn_file_is_only_a_fallback_for_default_name(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {}, clear=True):
+            path = Path(directory) / ".env.postgres"
+            path.write_text("dbname=test\n", encoding="utf-8-sig")
+            with patch("main.POSTGRES_FILE", path):
+                self.assertEqual(postgres_dsn_for("AVITO_POSTGRES_DSN"), "dbname=test")
+                self.assertIsNone(postgres_dsn_for("OTHER"))
+                os.environ["AVITO_POSTGRES_DSN"] = "dbname=preferred"
+                self.assertEqual(postgres_dsn_for("AVITO_POSTGRES_DSN"), "dbname=preferred")
+
     def test_sqlite_snapshot_is_decoded_without_changing_source(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -110,7 +120,7 @@ class PostgresTests(unittest.TestCase):
                 self.assertEqual(main(), 1)
             browser.assert_not_called()
 
-    def test_online_defaults_write_each_listing_before_loading_next_card(self):
+    def test_explicit_postgres_writes_each_listing_before_loading_next_card(self):
         events = []
 
         @contextmanager
@@ -134,17 +144,17 @@ class PostgresTests(unittest.TestCase):
                     patch("main.validate_dsn"), patch("main.postgres_writer", writer), \
                     patch("main.browser_loader", loader), \
                     patch("main.sync_postgres", return_value=SyncResult(2, 2)), \
-                    patch("sys.argv", ["main.py", "--output-dir", str(root), "--log-dir", str(root / "logs")]), \
+                    patch("sys.argv", ["main.py", "--postgres", "--output-dir", str(root), "--log-dir", str(root / "logs")]), \
                     patch("sys.stdout", new_callable=io.StringIO), \
                     patch("sys.stderr", new_callable=io.StringIO):
                 self.assertEqual(main(), 0)
         self.assertEqual(events, ["postgres-ready", "browser-open", "load-1000000001", "saved-1000000001",
                                   "load-1000000002", "saved-1000000002"])
 
-    def test_online_defaults_require_connection_before_browser_launch(self):
-        with tempfile.TemporaryDirectory() as directory:
+    def test_explicit_postgres_requires_connection_before_browser_launch(self):
+        with tempfile.TemporaryDirectory() as directory, patch("main.POSTGRES_FILE", Path(directory) / "missing"):
             with patch.dict(os.environ, {}, clear=True), \
-                    patch("sys.argv", ["main.py", "--log-dir", directory]), \
+                    patch("sys.argv", ["main.py", "--postgres", "--log-dir", directory]), \
                     patch("main.browser_loader") as browser, \
                     patch("sys.stderr", new_callable=io.StringIO) as stderr:
                 self.assertEqual(main(), 1)

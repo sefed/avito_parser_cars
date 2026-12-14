@@ -21,7 +21,7 @@ if not exist ".venv\Scripts\python.exe" (
 set "PYTHONUTF8=1"
 set "PYTHONIOENCODING=utf-8"
 echo Запуск парсера автомобилей Авито...
-echo Stealth всегда включён. PostgreSQL включён по умолчанию: AVITO_POSTGRES_DSN.
+echo По умолчанию данные сохраняются в SQLite и CSV.
 echo При проверке пройдите её в Edge, затем нажмите Enter в этом окне.
 echo Для остановки парсера нажмите Ctrl+C.
 echo.
@@ -33,7 +33,7 @@ set "PARSER_EXIT=%ERRORLEVEL%"
 
 echo.
 echo Парсер завершён. Код: %PARSER_EXIT%
-echo Таблица машин: "%CD%\output\cars.csv"
+if "%PARSER_EXIT%"=="0" if exist "output\cars.csv" echo Таблица машин: "%CD%\output\cars.csv"
 echo Логи запусков: "%CD%\output\logs"
 popd
 pause

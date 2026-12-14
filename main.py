@@ -7,16 +7,58 @@ import traceback
 from pathlib import Path
 from itertools import count
 from contextlib import nullcontext
+from urllib.parse import urlsplit
 
 
-from avito import ParseError, is_avito, parse_detail, parse_search
+from avito import ArchivedListing, ID_SUFFIX, ParseError, UnrecognizedCard, is_avito, parse_detail, parse_search
 from browser import browser_loader
 from storage import save
+from tracking import INACTIVE_SOURCES, listings_to_check, utc_now
 from run_logging import RunLog, logger, safe_url
 from postgres_storage import PostgresStorageError, postgres_writer, sync_postgres, validate_dsn
 
 
 DEFAULT_URL = "https://www.avito.ru/moskva/avtomobili"
+POSTGRES_FILE = Path(__file__).resolve().with_name(".env.postgres")
+
+
+def postgres_dsn_for(name):
+    if name in os.environ or name != "AVITO_POSTGRES_DSN":
+        return os.environ.get(name)
+    try:
+        return POSTGRES_FILE.read_text(encoding="utf-8-sig").strip()
+    except FileNotFoundError:
+        return None
+    except UnicodeError:
+        raise PostgresStorageError("Проверьте кодировку UTF-8 файла .env.postgres.") from None
+
+
+def load_card(load, listing):
+    logger.info("Загрузка карточки: id=%s", listing.id)
+    detail, actual_url = load(listing.url, listing)
+    offline = listing.source == "html"
+    if not offline:
+        suffix = ID_SUFFIX.search(urlsplit(actual_url).path)
+        if (suffix and suffix[1] != listing.id) or (not suffix and actual_url != listing.url):
+            raise UnrecognizedCard(f"Адрес страницы не соответствует карточке {listing.id}.")
+    if detail is None:
+        if not offline:
+            listing.source = "http_404_410"
+        logger.warning("Карточка недоступна: id=%s", listing.id)
+        print(f"Карточка {listing.id} недоступна.", file=sys.stderr)
+    else:
+        try:
+            listing = parse_detail(detail, listing)
+            if not offline:
+                listing.source = "detail"
+            logger.info("Карточка разобрана: id=%s параметров=%s групп_опций=%s фото=%s",
+                        listing.id, len(listing.parameters), len(listing.equipment), len(listing.photo_urls))
+        except ArchivedListing:
+            if not offline:
+                listing.source = "archive"
+            logger.info("Карточка снята с публикации: id=%s", listing.id)
+    listing.observed_at = utc_now()
+    return listing
 
 
 def collect(load, url, args, results, on_listing=None):
@@ -29,23 +71,18 @@ def collect(load, url, args, results, on_listing=None):
         html, actual_url = load(url)
         visited.add(actual_url)
         listings, url = parse_search(html, actual_url)
+        observed_at = utc_now()
         logger.info("Выдача разобрана: страница=%s объявлений=%s следующая_страница=%s",
                     page_number, len(listings), bool(url))
         for listing in listings:
             if listing.id in results:
                 continue
+            listing.observed_at = observed_at
+            if getattr(args, "html", None):
+                listing.source = "html"
             results[listing.id] = listing
             if args.details:
-                logger.info("Загрузка карточки: id=%s", listing.id)
-                detail, _ = load(listing.url, listing)
-                if detail is None:
-                    logger.warning("Карточка недоступна: id=%s; сохранены данные выдачи", listing.id)
-                    print(f"Карточка {listing.id} недоступна. Сохранены данные из выдачи.", file=sys.stderr)
-                else:
-                    results[listing.id] = parse_detail(detail, listing)
-                    parsed = results[listing.id]
-                    logger.info("Карточка разобрана: id=%s параметров=%s групп_опций=%s фото=%s",
-                                listing.id, len(parsed.parameters), len(parsed.equipment), len(parsed.photo_urls))
+                results[listing.id] = load_card(load, listing)
             if on_listing is not None:
                 on_listing(results[listing.id])
             if args.limit is not None and len(results) >= args.limit:
@@ -80,6 +117,8 @@ def _run():
     source.add_argument("--url", help="HTTPS-ссылка на выдачу автомобилей с фильтрами.")
     source.add_argument("--html", type=Path, help="Локальный HTML выдачи. Сеть не используется.")
     source.add_argument("--export-only", action="store_true", help="Обновить структуру таблиц из имеющейся SQLite-базы без запросов к Авито.")
+    source.add_argument("--check-activity", action="store_true",
+                        help="Проверить сохранённые в SQLite ссылки, начиная с давно не проверявшихся.")
     parser.add_argument("--select-filters", action="store_true",
                         help="Перед сбором выбрать фильтры на Авито в открытом Edge и нажать Enter в терминале.")
     parser.add_argument("--pages", type=positive, help="Максимум страниц выдачи; по умолчанию все страницы.")
@@ -106,8 +145,8 @@ def _run():
     parser.add_argument("--retries", type=nonnegative, default=2, help="Число повторов загрузки, по умолчанию 2.")
     parser.add_argument("--interval", type=seconds, default=6, help="Минимальная пауза между переходами, по умолчанию 6 секунд (плюс 0–2 с).")
     args = parser.parse_args()
-    if args.postgres_env is None and not (args.html or args.export_only):
-        args.postgres_env = "AVITO_POSTGRES_DSN"
+    if args.check_activity and (args.select_filters or args.pages or not args.details or args.postgres_env):
+        parser.error("--check-activity несовместим с фильтрами, --pages, --no-details и PostgreSQL")
     if args.select_filters and (args.html or args.export_only):
         parser.error("--select-filters доступен только для поиска на Авито, без --html и --export-only")
     url = args.url if args.url is not None else DEFAULT_URL
@@ -120,7 +159,7 @@ def _run():
 
     logger.info(
         "Параметры: режим=%s browser=%s pages=%s limit=%s details=%s retries=%s interval=%s",
-        "SQLite" if args.export_only else "HTML" if args.html else "online", args.browser,
+        "SQLite" if args.export_only else "HTML" if args.html else "activity" if args.check_activity else "online", args.browser,
         args.pages if args.pages is not None else "все",
         args.limit if args.limit is not None else "без ограничения", args.details, args.retries, args.interval,
     )
@@ -130,10 +169,11 @@ def _run():
     postgres_dsn = None
     try:
         if args.postgres_env:
-            candidate_dsn = os.environ.get(args.postgres_env)
+            candidate_dsn = postgres_dsn_for(args.postgres_env)
             if not candidate_dsn:
+                hint = "Запустите setup_postgres.bat или " if args.postgres_env == "AVITO_POSTGRES_DSN" else ""
                 raise PostgresStorageError(
-                    f"Задайте переменную {args.postgres_env} со строкой подключения PostgreSQL "
+                    f"{hint}задайте переменную {args.postgres_env} со строкой подключения PostgreSQL "
                     "или используйте --no-postgres для локального сбора."
                 )
             validate_dsn(candidate_dsn)
@@ -156,12 +196,25 @@ def _run():
 
             collect(load_local, url, args, results)
         else:
+            targets = listings_to_check(args.output_dir, args.limit) if args.check_activity else None
+            if targets == []:
+                print("В SQLite нет объявлений для проверки.")
+                return 0
             with (postgres_writer(postgres_dsn) if postgres_dsn else nullcontext(None)) as write, browser_loader(
                 args.browser, debug=args.debug, profile_dir=args.profile_dir,
                 manual_challenge=args.manual_challenge, retries=args.retries, interval=args.interval,
                 select_filters=args.select_filters,
             ) as load:
-                collect(load, url, args, results, on_listing=write)
+                if args.check_activity:
+                    for listing in targets:
+                        try:
+                            results[listing.id] = load_card(load, listing)
+                        except UnrecognizedCard as error:
+                            logger.warning("Проверка пропущена: id=%s причина=%s", listing.id, error)
+                            print(f"Статус {listing.id} не изменён. {error}", file=sys.stderr)
+                            exit_code = 1
+                else:
+                    collect(load, url, args, results, on_listing=write)
     except (ParseError, OSError, UnicodeError) as error:
         logger.error("Сбор остановлен: %s; собрано=%s", error, len(results))
         print(f"Сбор остановлен. {error}", file=sys.stderr)
@@ -181,6 +234,9 @@ def _run():
             return 1
         if args.export_only:
             print(f"Таблицы обновлены. Всего объявлений: {total}.")
+        elif args.check_activity:
+            inactive = sum(ad.source in INACTIVE_SOURCES for ad in results.values())
+            print(f"Проверено: {len(results)}. Активно: {len(results) - inactive}. Недоступно: {inactive}.")
         else:
             print(f"Собрано за запуск {len(results)}. Всего в выгрузке {total}.")
         print(f"Результаты сохранены в {args.output_dir.resolve()}")

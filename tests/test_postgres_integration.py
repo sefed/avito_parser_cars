@@ -8,6 +8,7 @@ import sqlite3
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from avito import Listing
 from postgres_storage import PostgresStorageError, postgres_writer, sync_postgres
@@ -59,6 +60,28 @@ class PostgresIntegrationTests(unittest.TestCase):
     def setUp(self):
         with self.psycopg.connect(self.dsn, autocommit=True) as connection:
             connection.execute("DROP SCHEMA IF EXISTS avito CASCADE")
+
+    def test_setup_local_database(self):
+        import setup_postgres
+        with self.psycopg.connect(self.dsn, autocommit=True) as connection:
+            connection.execute("CREATE ROLE postgres LOGIN SUPERUSER")
+        path = self.root / ".env.postgres"
+        with patch.dict(os.environ), patch.object(setup_postgres, "POSTGRES_FILE", path), \
+                patch("builtins.input", side_effect=[str(self.port), "1", "да"]), \
+                patch("setup_postgres.getpass", side_effect=["p'@ ss", "p'@ ss", "admin-test"]):
+            os.environ.pop("AVITO_POSTGRES_DSN", None)
+            setup_postgres.configure()
+        dsn = path.read_text(encoding="utf8")
+        self.assertNotIn("admin-test", dsn)
+        with self.psycopg.connect(dsn) as conn:
+            self.assertEqual(conn.execute("SELECT current_user, current_database()").fetchone(),
+                             ("avito_user", "avito_cars"))
+        with patch.dict(os.environ), patch.object(setup_postgres, "POSTGRES_FILE", path), \
+                patch("builtins.input", side_effect=[str(self.port), "2", "", "", "да"]), \
+                patch("setup_postgres.getpass", return_value="p'@ ss"):
+            os.environ.pop("AVITO_POSTGRES_DSN", None)
+            setup_postgres.configure()
+        self.assertEqual(path.read_text(encoding="utf8"), dsn)
 
     def ad(self, item_id="car'1"):
         return Listing(item_id, "https://www.avito.ru/moskva/avtomobili/car_1", "Машина ' тест",

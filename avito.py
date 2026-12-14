@@ -54,6 +54,14 @@ class AccessBlocked(ParseError):
     pass
 
 
+class ArchivedListing(ParseError):
+    """The detail page explicitly reports that the listing is closed."""
+
+
+class UnrecognizedCard(ParseError):
+    """The response does not identify the requested listing."""
+
+
 @dataclass
 class Listing:
     id: str
@@ -75,6 +83,8 @@ class Listing:
     longitude: float | None = None
     specification_url: str | None = None
     detail_fetched_at: str | None = None
+    observed_at: str | None = None
+    source: str = "search"
 
 
 def is_avito(url: str) -> bool:
@@ -279,8 +289,19 @@ def coordinate(soup, attribute, maximum):
 
 def parse_detail(html: str, listing: Listing) -> Listing:
     soup = checked_page(html)
+    # Recommendations can contain prices even when the main listing is gone.
+    for recommendation in soup.select('[data-marker="item"][data-item-id]'):
+        if recommendation.get("data-item-id") == listing.id:
+            continue
+        recommendation.decompose()
+    for node in soup.select('title, h1, h2, [data-marker="item-view/status"], '
+                            '[data-marker="item-view/item-status"], [data-marker="item-view/closed-warning"], '
+                            '[data-marker="item-view/closed-block"], [data-marker="item-view/archive"]'):
+        if re.search(r"\bобъявление (?:снято|закрыто|в архиве|удалено|неактивно|больше не активно)\b",
+                     " ".join(value(node).split()), re.IGNORECASE):
+            raise ArchivedListing("Объявление снято с публикации.")
     if not soup.select_one(DETAIL) and not soup.select_one('[itemprop="price"]'):
-        raise ParseError("Разметка карточки объявления не распознана.")
+        raise UnrecognizedCard("Разметка карточки объявления не распознана.")
 
     parameters = read_parameters(soup)
     characteristics = dict(listing.characteristics)

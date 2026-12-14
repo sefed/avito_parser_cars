@@ -6,6 +6,8 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from datetime import datetime
 
+from tracking import ACTIVITY_FIELDS, initialize_tracking, record_observation, utc_now
+
 
 COLUMNS = (
     "id", "url", "title", "price_rub", "year", "mileage_km", "location", "description",
@@ -32,6 +34,7 @@ CAR_EXPORT = {
     "views": "Просмотры", "photo_count": "Фотографий", "url": "Ссылка", "description": "Описание",
     "latitude": "Широта", "longitude": "Долгота", "detail_fetched_at": "Карточка получена, UTC",
     "specification_url": "Все характеристики",
+    **ACTIVITY_FIELDS,
 }
 
 
@@ -64,6 +67,7 @@ def structure_tables(database):
     fields += [f"(SELECT value FROM car_characteristics WHERE listing_id=l.id AND name='{name}') AS {name}" for name in CAR_FIELDS]
     fields += [f"s.{name} AS seller_{name}" for name in ("name", "type", "rating", "reviews")]
     fields += ["(SELECT COUNT(*) FROM car_photos WHERE listing_id=l.id) AS photo_count"]
+    fields += [f"l.{name}" for name in ACTIVITY_FIELDS]
     database.execute("CREATE VIEW IF NOT EXISTS cars AS SELECT " + ", ".join(fields)
                      + " FROM listings l LEFT JOIN car_sellers s ON s.listing_id=l.id")
 
@@ -85,10 +89,11 @@ def write_csv(database, directory, filename, headers, query):
 
 def backup_legacy(database, directory):
     names = {row[0] for row in database.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    if "listings" in names and "car_parameters" not in names and database.execute("SELECT COUNT(*) FROM listings").fetchone()[0]:
+    if ("listings" in names and "listing_price_history" not in names
+            and database.execute("SELECT 1 FROM listings LIMIT 1").fetchone()):
         backup_dir = directory / "backups"
         backup_dir.mkdir(exist_ok=True)
-        backup = backup_dir / f"cars_before_structure_{datetime.now():%Y%m%d_%H%M%S_%f}.sqlite3"
+        backup = backup_dir / f"cars_before_tracking_{datetime.now():%Y%m%d_%H%M%S_%f}.sqlite3"
         with closing(sqlite3.connect(backup)) as target:
             database.backup(target)
 
@@ -107,8 +112,9 @@ def save(listings, directory: Path) -> int:
     updates = ", ".join(
         f"{column} = COALESCE(excluded.{column}, listings.{column})" for column in COLUMNS[1:]
     )
-    rows = (
-        (
+
+    def row_values(ad):
+        return (
             ad.id, ad.url, ad.title, ad.price_rub, ad.year, ad.mileage_km, ad.location, ad.description,
             json.dumps(ad.characteristics, ensure_ascii=False) if ad.characteristics else None,
             json.dumps(ad.photo_urls, ensure_ascii=False) if ad.photo_urls else None,
@@ -117,8 +123,7 @@ def save(listings, directory: Path) -> int:
             json.dumps(ad.seller, ensure_ascii=False) if ad.seller else None,
             ad.published_at, ad.views, ad.latitude, ad.longitude, ad.specification_url, ad.detail_fetched_at,
         )
-        for ad in listings
-    )
+
     try:
         with closing(sqlite3.connect(directory / "cars.sqlite3")) as database:
             database.execute("PRAGMA foreign_keys=ON")
@@ -136,11 +141,19 @@ def save(listings, directory: Path) -> int:
                 for name, column_type in NEW_COLUMNS.items():
                     if name not in existing_columns:
                         database.execute(f"ALTER TABLE listings ADD COLUMN {name} {column_type}")
-                database.executemany(
-                    f"INSERT INTO listings ({columns}) VALUES ({placeholders}) "
-                    f"ON CONFLICT(id) DO UPDATE SET {updates}",
-                    rows,
-                )
+                initialize_tracking(database, existing_columns)
+                for ad in listings:
+                    stamp = ad.observed_at or utc_now()
+                    previous = database.execute(
+                        "SELECT price_rub,is_active,last_checked_at FROM listings WHERE id=?", (ad.id,)
+                    ).fetchone() or (None, None, None)
+                    # Another run may already have saved a more recent observation.
+                    if previous[2] and stamp < previous[2]:
+                        continue
+                    database.execute(
+                        f"INSERT INTO listings ({columns}) VALUES ({placeholders}) "
+                        f"ON CONFLICT(id) DO UPDATE SET {updates}", row_values(ad))
+                    record_observation(database, ad, previous, stamp)
                 structure_tables(database)
 
             # Serialize CSV publication with other writers to the same database.
@@ -149,6 +162,12 @@ def save(listings, directory: Path) -> int:
                 write_csv(database, directory, "cars.csv", CAR_EXPORT.values(),
                           "SELECT " + ", ".join(CAR_EXPORT) + " FROM cars ORDER BY id")
                 for filename, headers, query in (
+                    ("listing_price_history.csv", ("ID объявления", "Наблюдение, UTC", "Прежняя цена, ₽",
+                                                   "Цена, ₽", "Изменение, ₽", "Источник"),
+                     "SELECT listing_id,observed_at,old_price_rub,price_rub,price_rub-old_price_rub,source "
+                     "FROM listing_price_history ORDER BY listing_id,id"),
+                    ("listing_activity_history.csv", ("ID объявления", "Наблюдение, UTC", "Активно (1/0)", "Источник"),
+                     "SELECT listing_id,observed_at,is_active,source FROM listing_activity_history ORDER BY listing_id,id"),
                     ("car_parameters.csv", ("ID объявления", "Параметр", "Значение"), "SELECT * FROM car_parameters ORDER BY listing_id,name"),
                     ("car_options.csv", ("ID объявления", "Раздел", "Опция"), "SELECT * FROM car_options ORDER BY listing_id,section,option"),
                     ("car_photos.csv", ("ID объявления", "Номер", "Ссылка на фото"), "SELECT * FROM car_photos ORDER BY listing_id,position"),
