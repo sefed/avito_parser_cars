@@ -1,0 +1,171 @@
+let current, requestNumber=0
+const zoom=$('#zoom')
+
+function toggleZoom(){
+  if(zoom.open){
+    moveStageBack()
+    zoom.close()
+  }else{
+    const stage=$('.stage')
+    stage.querySelector('.enlarge').setAttribute('aria-label','Закрыть просмотр')
+    zoom.append(stage)
+    zoom.showModal()
+  }
+}
+function moveStageBack(){
+  const stage=zoom.querySelector('.stage')
+  if(!stage) return
+  stage.querySelector('.enlarge').setAttribute('aria-label','Увеличить фото')
+  dialog.querySelector('.gallery').prepend(stage)
+}
+zoom.addEventListener('cancel',moveStageBack)
+
+function gallery(c,photos){
+  const multiple=photos.length>1
+  return `<section class="gallery" aria-label="Фотографии автомобиля">
+    <div class="stage">
+      ${photo(c,photos[0]||null,null)}
+      ${photos.length?`<button class="enlarge" aria-label="Увеличить фото">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H4v5m0 6v5h5m6 0h5v-5m0-6V4h-5"/></svg>
+        ${icon('x')}</button>`:''}
+      ${multiple?`<button class="prev" aria-label="Предыдущее фото" data-step="-1">${icon('down')}</button>
+      <button class="next" aria-label="Следующее фото" data-step="1">${icon('down')}</button>
+      <span class="counter" aria-live="polite"></span>`:''}
+    </div>
+    ${multiple?`<div class="thumbs" title="Листать фото можно стрелками ← и →"></div>`:''}
+  </section>`
+}
+function showAngle(index){
+  const {c,photos}=current
+  if(photos.length<2) return
+  const i=(index+photos.length)%photos.length
+  if(i!==current.index) $('.stage .photo').outerHTML=photo(c,photos[i],null)
+  current.index=i
+  $('.counter').textContent=(i+1)+' / '+photos.length
+  const start=Math.max(0,Math.min(i-2,photos.length-6))
+  if(start===current.start){
+    dialog.querySelectorAll('.thumbs button').forEach(b=>b.setAttribute('aria-pressed',Number(b.dataset.angle)===i))
+    return
+  }
+  current.start=start
+  const focus=dialog.querySelector('.thumbs button:focus')
+  $('.thumbs').innerHTML=photos.slice(start,start+6).map((src,n)=>
+    `<button data-angle="${start+n}" aria-label="Фото ${start+n+1}" aria-pressed="${start+n===i}">${photo(c,src,null)}</button>`).join('')
+  if(focus) $('.thumbs button[aria-pressed=true]').focus({preventScroll:true})
+}
+document.addEventListener('keydown',e=>{
+  if(dialog.open&&current&&(e.key==='ArrowLeft'||e.key==='ArrowRight')){
+    e.preventDefault()
+    showAngle(current.index+(e.key==='ArrowLeft'?-1:1))
+  }
+})
+function handleGallery(e){
+  if(e.target===zoom||e.target.closest('.enlarge, .stage img')) return toggleZoom()
+  const b=e.target.closest('button')
+  if(!b) return
+  if(b.hasAttribute('data-step')) showAngle(current.index+Number(b.dataset.step))
+  if(b.hasAttribute('data-angle')) showAngle(Number(b.dataset.angle))
+  if(b.hasAttribute('aria-controls')){
+    for(const tab of dialog.querySelectorAll('[aria-controls]')){
+      tab.setAttribute('aria-pressed',tab===b)
+      document.getElementById(tab.getAttribute('aria-controls')).hidden=tab!==b
+    }
+    dialog.scrollTop=0
+    if(b.getAttribute('aria-controls')!=='description'){
+      $('.sections').scrollIntoView({block:'start'})
+    }
+  }
+}
+dialog.addEventListener('click',handleGallery)
+zoom.addEventListener('click',handleGallery)
+function information(c,{description,parameters,equipment}){
+  const fields=Object.entries({
+    'Год выпуска':c.year,'Пробег':c.km!=null?km(c.km):null,
+    'Поколение':c.generation,'Комплектация':c.trim,'Модификация':c.modification,
+    'Тип кузова':c.body,'Цвет':c.color,'Тип двигателя':c.fuel,'Объём двигателя':c.engine,
+    'Мощность':c.power,'Коробка передач':c.gearbox,'Привод':c.drive,'Состояние':c.condition,
+    ...parameters
+  }).filter(([,v])=>v!=null&&v!=='')
+  const groups=Object.entries(equipment)
+  return `<div class="sections">
+    <button aria-controls="description" aria-pressed="true">Описание</button>
+    <button aria-controls="features" aria-pressed="false">Характеристики <span>${fields.length}</span></button>
+    <button aria-controls="options" aria-pressed="false">Опции <span>${Object.values(equipment).flat().length}</span></button>
+  </div>
+  <p id="description">${esc(description||'В этом объявлении нет описания.')}</p>
+  <dl hidden id="features">${fields.map(([key,v])=>`<div><dt>${esc(key)}</dt><dd>${esc(v)}</dd></div>`).join('')||'<dt>Характеристики не указаны</dt>'}</dl>
+  <div hidden id="options">${groups.map(([section,items])=>`<section><h3>${esc(section)}</h3>
+    <ul>${items.map(item=>`<li>${esc(item)}</li>`).join('')}</ul></section>`).join('')||'<p>Опции не указаны</p>'}</div>`
+}
+function link(url,label){
+  return url?`<a class="link" target="_blank" rel="noopener noreferrer" href="${esc(url)}">${esc(label)} ↗</a>`:esc(label)
+}
+function sellerCard(s){
+  return `<section class="box seller">
+    <h3>Продавец</h3>
+    <div class="identity">
+      <span class="avatar">${esc(s.name?.[0]||'—')}</span>
+      <div><strong>${link(s.url,s.name||'Имя не указано')}</strong><div>${esc(s.type)}</div></div>
+      <div class="rating">${s.rating?`<strong><span>★</span> ${esc(s.rating)}</strong>`:''}<div>${esc(s.reviews)}</div></div>
+    </div>
+    ${s.contact_person?`<div class="contact">Контактное лицо · ${esc(s.contact_person)}</div>`:''}
+  </section>`
+}
+function valuation(c){
+  const diff=c.price-c.reference
+  return `<section class="box forecast">
+    <h3><svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M10 4Q11 13 19 13Q11 14 10 22Q9 14 1 13Q9 12 10 4ZM19 1v7m-3.5-3.5h7"/>
+    </svg>Медиана цен аналогов</h3>
+    ${c.reference?`<strong class="price">${rub(c.reference)}</strong>
+    <div class="difference">${diff?`На <b>${rub(Math.abs(diff))} ${diff<0?'дешевле':'дороже'}</b> медианы`:'Цена совпадает с медианой'} · аналогов ${c.peerCount}</div>`:
+    '<div class="difference">Недостаточно данных для сравнения</div>'}
+    <p>${criteria} Если известны поколение и состояние, сравниваем только совпадающие.</p>
+    <small>Оценка нейросети пока недоступна.</small>
+  </section>`
+}
+function historyBlock(data){
+  if(data.history.length<2) return ''
+  return `<section class="box history"><h3>История цены</h3>
+    ${data.history.map(h=>`<div class="bar">${esc(date(h.observed_at)||'Первая цена')}<b>${rub(h.price_rub)}</b></div>`).join('')}</section>`
+}
+async function details(c){
+  const token=++requestNumber
+  current=null
+  const close=`<button data-action="close" aria-label="Закрыть" autofocus>${icon('x')}</button>`
+  dialog.innerHTML=`<div class="sheet"><div class="detailHead"><div><h2 id="carTitle">${esc(c.title)}</h2>
+    <div class="meta">${icon('pin')}${esc(join([c.region,date(c.first_seen_at)&&'Добавлено '+date(c.first_seen_at)]))}
+    <span class="demo">${c.is_active===0?'Снято с публикации':c.is_active===1?'Было активно при проверке':'Активность не проверена'}</span></div></div>
+    ${action(c,'saved',true)}${action(c,'compare',true)}${close}
+    </div><div class="bodyContent">Загружаем объявление…</div></div>`
+  dialog.showModal()
+  dialog.scrollTop=0
+  try{
+    const data=await api('/'+encodeURIComponent(c.id))
+    if(token!==requestNumber||!dialog.open) return
+    current={c,photos:data.photos,index:0}
+    $('.bodyContent').innerHTML=`<div class="columns">
+      <div>${gallery(c,data.photos)}${information(c,data)}</div>
+      <div class="overview">
+        <section class="box asking">
+          <h3>Цена продавца</h3>
+          <div><strong class="price">${rub(c.price)}</strong>${badge(c)}</div>
+          <p>${summary(c)}</p>
+          ${data.url?link(data.url,'Открыть на Авито'):''}
+        </section>
+        ${valuation(c)}${sellerCard(data.seller)}
+        <section class="box address"><h3>Место осмотра</h3>
+          <p>${esc(c.location||'Не указано')}</p>
+          <small>№ ${esc(c.id)}${data.last_checked_at?' · Проверено '+esc(date(data.last_checked_at)):''}</small>
+        </section>
+        ${historyBlock(data)}
+      </div>
+    </div>`
+    showAngle(0)
+    dialog.scrollTop=0
+  }catch(error){
+    if(token!==requestNumber||!dialog.open) return
+    console.error(error)
+    $('.bodyContent').innerHTML='Не удалось загрузить объявление. Закройте карточку и попробуйте ещё раз.'
+  }
+}
