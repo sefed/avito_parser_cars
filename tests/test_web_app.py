@@ -67,13 +67,26 @@ class WebCatalogTests(unittest.TestCase):
         save([self.ad], self.folder)
         detail = web.get_detail("123")
         self.assertEqual(detail["photos"], self.ad.photo_urls[1::-1])
-        self.assertEqual(web.get_catalog()[0]["cover"], detail["photos"][0])
+        card, = web.get_catalog()
+        self.assertEqual(card["cover"], detail["photos"][0])
+        self.assertEqual(card["preview"], detail["photos"])
+        self.assertEqual(card["photo_count"], 2)
+        self.assertEqual(card["previous_price"], 250000)
+        self.assertEqual(card["equipment"], self.ad.equipment)
         self.assertEqual(detail["parameters"], self.ad.parameters)
         self.assertEqual(detail["description"], self.ad.description)
         self.assertEqual(detail["equipment"], self.ad.equipment)
         self.assertEqual(detail["seller"]["name"], "Продавец")
         self.assertIsNone(detail["seller"]["url"])
         self.assertEqual([r["price_rub"] for r in detail["history"]], [210000, 250000])
+
+    def test_publication_dates_use_snapshot_day(self):
+        snapshot = "2026-12-31T22:15:00+00:00"
+        self.assertEqual(web.publication_date("сегодня в 00:15", snapshot), "2027-01-01")
+        self.assertEqual(web.publication_date("вчера в 17:31", snapshot), "2026-12-31")
+        self.assertEqual(web.publication_date("5 декабря в 12:10", snapshot), "2026-12-05")
+        self.assertIsNone(web.publication_date("вчера", None))
+        self.assertIsNone(web.publication_date("не указано", snapshot))
 
     def test_only_catalog_assets(self):
         for name in ("../.env.postgres", "cars.sqlite3", "web_app.py"):

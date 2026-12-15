@@ -5,6 +5,7 @@ import re
 import sqlite3
 import webbrowser
 from contextlib import closing, contextmanager
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import urlopen
@@ -18,7 +19,7 @@ ROOT = Path(__file__).resolve().parent
 DATABASE = ROOT / "output" / "cars.sqlite3"
 HOST = "127.0.0.1"
 PORT = 8766
-FILES = {"index.html", "style.css", "details.css", "prototype.js", "details.js"}
+FILES = {"index.html", "style.css", "details.css", "prototype.js", "details.js", "search.js"}
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=[HOST, "localhost"])
 
@@ -87,12 +88,42 @@ def photo_lists(db, listing_id=None):
     return result
 
 
+MONTHS = "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split()
+MOSCOW = timezone(timedelta(hours=3))
+
+
+def publication_date(label, fetched_at):
+    """Относительные даты Авито относятся к дню чтения карточки."""
+    if not label or not fetched_at:
+        return None
+    try:
+        fetched = datetime.fromisoformat(fetched_at)
+        day = fetched.astimezone(MOSCOW).date() if fetched.tzinfo else fetched.date()
+        text = label.strip().lower().partition(" в ")[0]
+        if text in ("сегодня", "вчера"):
+            return (day - timedelta(days=int(text == "вчера"))).isoformat()
+        match = re.fullmatch(r"(\d{1,2}) (\w+)(?: (\d{4}))?", text)
+        if not match:
+            return None
+        num, month = int(match[1]), MONTHS.index(match[2]) + 1
+        year = int(match[3]) if match[3] else day.year - int((month, num) > (day.month, day.day))
+        return date(year, month, num).isoformat()
+    except ValueError:
+        return None
+
+
 def catalog(db):
     images = photo_lists(db)
+    equipment = {}
+    for key, section, option in db.execute("SELECT listing_id,section,option FROM car_options"):
+        equipment.setdefault(key, {}).setdefault(section, []).append(option)
     rows = db.execute("""
         SELECT id, title, brand, model, price_rub AS price, year, mileage_km AS km,
                location, body, drive, fuel, transmission AS gearbox, engine_volume AS engine,
                modification, power, generation, trim, color, owners, condition, seller_type,
+               steering_wheel, vehicle_passport, seller_rating, published_at, detail_fetched_at,
+               (SELECT old_price_rub FROM listing_price_history AS h
+                WHERE h.listing_id=cars.id ORDER BY h.id DESC LIMIT 1) AS previous_price,
                first_seen_at, last_seen_at, is_active
         FROM cars ORDER BY first_seen_at DESC, id DESC
     """)
@@ -107,6 +138,10 @@ def catalog(db):
         urls = images.get(car["id"], [])
         car["cover"] = urls[0] if urls else None
         car["fallback"] = urls[1] if len(urls) > 1 else None
+        car["preview"] = urls[:5]
+        car["photo_count"] = len(urls)
+        car["equipment"] = equipment.get(car["id"], {})
+        car["published_on"] = publication_date(car.pop("published_at"), car.pop("detail_fetched_at"))
         cars.append(car)
     return cars
 
