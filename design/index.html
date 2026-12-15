@@ -7,6 +7,7 @@
   <title>Автоскоп · Каталог автомобилей</title>
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="details.css">
+  <script defer src="search.js"></script>
   <script defer src="prototype.js"></script>
   <script defer src="details.js"></script>
 </head>
@@ -19,15 +20,19 @@
         <path d="M17 32 31 6 42 32H31L29 25H21Z"/>
       </svg>Автоскоп
     </a>
+    <div class="search" hidden>
+      <i data-icon="search"></i>
+      <input type="search" id="search" placeholder="Марка, модель, поколение или город" aria-label="Поиск автомобилей"
+             autocomplete="off" maxlength="150" role="combobox" aria-autocomplete="list" aria-controls="suggestions" aria-expanded="false">
+      <div id="suggestions" role="listbox" aria-label="Подсказки поиска" hidden></div>
+    </div>
     <nav aria-label="Разделы">
-      <a href="#catalog">Каталог</a>
-      <a href="#deals">Ниже медианы</a>
-      <a href="#estimate">Оценка авто</a>
-      <a href="#market">Аналитика</a>
+      <a href="#catalog"><i data-icon="grid"></i>Каталог</a>
     </nav>
     <div class="personal">
       <a href="#compare" aria-label="Сравнение"><i data-icon="compare"></i><span>Сравнение</span><b id="compareCount"></b></a>
       <a href="#saved" aria-label="Избранное"><i data-icon="heart"></i><span>Избранное</span><b id="savedCount"></b></a>
+      <button type="button" id="theme" aria-label="Тёмная тема" aria-pressed="false"><i data-icon="moon"></i></button>
     </div>
   </div>
 </header>
@@ -35,13 +40,29 @@
   <div class="heading">
     <h1></h1>
     <span class="demo" id="stamp" hidden></span>
-    <label class="place" hidden>
-      <i data-icon="pin"></i><span id="area"></span><i data-icon="down"></i>
-      <select id="region" aria-label="Регион">
-        <option value="">Все регионы</option>
-
-      </select>
-    </label>
+    <div class="tools" hidden>
+      <label class="place">
+        <i data-icon="pin"></i><span id="area"></span><i data-icon="down"></i>
+        <select id="region" aria-label="Регион">
+          <option value="">Все регионы</option>
+        </select>
+      </label>
+      <button class="mobile control" data-action="expand"><i data-icon="filters"></i>Фильтры</button>
+      <label class="sort control">
+        <i data-icon="sort"></i><span id="sortName"></span><i data-icon="down"></i>
+        <select id="sort" aria-label="Сортировка">
+          <option value="recent">Недавно добавленные</option>
+          <option value="low">Сначала дешевле</option>
+          <option value="high">Сначала дороже</option>
+          <option value="km">Меньше пробег</option>
+          <option value="deal">Дешевле аналогов</option>
+        </select>
+      </label>
+      <div class="switch">
+        <button data-action="grid" aria-label="Сетка"><i data-icon="grid"></i></button>
+        <button data-action="list" aria-label="Список"><i data-icon="list"></i></button>
+      </div>
+    </div>
   </div>
   <div class="layout" id="catalogPanel" hidden>
     <aside id="aside">
@@ -51,55 +72,23 @@
           <button type="button" class="link" data-action="reset">Сбросить</button>
           <button type="button" class="mobile" data-action="collapse" aria-label="Закрыть фильтры"><i data-icon="x"></i></button>
         </div>
+        <label class="check discount">
+          <i data-icon="fall"></i>Дешевле аналогов
+          <input name="discount" type="checkbox" role="switch">
+        </label>
         <fieldset>
-          <legend>Марка и модель</legend>
+          <legend>Марка, модель и поколение</legend>
           <select name="brand" aria-label="Марка"></select>
           <select name="model" aria-label="Модель"></select>
+          <select name="generation" aria-label="Поколение" disabled></select>
         </fieldset>
         <div id="ranges"></div>
-        <fieldset>
-          <legend>Кузов</legend>
-          <div id="bodies"></div>
-        </fieldset>
-        <fieldset>
-          <legend>Привод</legend>
-          <select name="drive" aria-label="Привод">
-            <option value="">Любой</option>
-          </select>
-        </fieldset>
-        <fieldset>
-          <legend>Коробка передач</legend>
-          <select name="gearbox" aria-label="Коробка передач"></select>
-        </fieldset>
-        <fieldset>
-          <legend>Продавец</legend>
-          <select name="seller_type" aria-label="Продавец"></select>
-        </fieldset>
-        <label class="check"><input name="discount" type="checkbox"> Ниже медианы аналогов</label>
+        <div id="advanced"></div>
         <button class="primary mobile" type="submit" id="show">Показать</button>
       </form>
     </aside>
     <section>
-      <div class="tools">
-        <label class="search"><i data-icon="search"></i>
-          <input type="search" id="search" placeholder="Поиск по марке, модели или городу" aria-label="Поиск автомобилей">
-        </label>
-        <button class="mobile control" data-action="expand"><i data-icon="filters"></i>Фильтры</button>
-        <label class="sort control">
-          <i data-icon="sort"></i><span id="sortName"></span><i data-icon="down"></i>
-          <select id="sort" aria-label="Сортировка">
-            <option value="recent">Недавно добавленные</option>
-            <option value="low">Сначала дешевле</option>
-            <option value="high">Сначала дороже</option>
-            <option value="km">Меньше пробег</option>
-            <option value="deal">Дешевле аналогов</option>
-          </select>
-        </label>
-        <div class="switch">
-          <button data-action="grid" aria-label="Сетка"><i data-icon="grid"></i></button>
-          <button data-action="list" aria-label="Список"><i data-icon="list"></i></button>
-        </div>
-      </div>
+      <div id="chips" aria-label="Выбранные фильтры"></div>
       <p id="explanation" hidden></p>
       <div id="results"></div>
       <button id="more" class="control" data-action="more" hidden></button>

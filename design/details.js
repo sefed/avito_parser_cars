@@ -111,17 +111,31 @@ function sellerCard(s){
     ${s.contact_person?`<div class="contact">Контактное лицо · ${esc(s.contact_person)}</div>`:''}
   </section>`
 }
-function valuation(c){
+function assessmentText(c){
+  if(c.assessment.explanation) return esc(c.assessment.explanation)
+  if(c.is_active===0) return 'Объявление больше не участвует в сравнении цен.'
+  if(!c.price) return 'Продавец не указал цену. Сравнить предложение с аналогами пока нельзя.'
+  if(!c.year||!c.model||!c.brand) return 'Для сравнения нужны марка, модель и год выпуска автомобиля.'
+  if(!c.reference){
+    const found=['Других похожих объявлений с ценой нет.','Есть только одно похожее объявление с ценой.','Есть только два похожих объявления с ценой.']
+    return found[c.peerCount]+' Для оценки нужны хотя бы три.'
+  }
   const diff=c.price-c.reference
+  const difference=diff?`Продавец просит на <b>${rub(Math.abs(diff))} ${diff<0?'меньше':'больше'}</b>.`:'Цена совпадает с медианой.'
+  return `Медиана цен аналогов — <b>${rub(c.reference)}</b>. ${difference}
+    Предложений дороже — ${c.assessment.moreExpensive} из ${c.peerCount}.`
+}
+function valuation(c){
+  const notes=[]
+  if(c.condition==='Битый') notes.push('Автомобиль отмечен как битый. Уточните объём повреждений и стоимость ремонта.')
+  if(c.km==null) notes.push('Пробег в объявлении не указан.')
+  if(c.is_active!==0 && !c.assessment.explanation && c.year && c.model && c.price){
+    notes.push('Сравниваем ту же модель с разницей в возрасте до двух лет. Учитываем поколение и состояние, если они указаны.')
+  }
   return `<section class="box forecast">
-    <h3><svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M10 4Q11 13 19 13Q11 14 10 22Q9 14 1 13Q9 12 10 4ZM19 1v7m-3.5-3.5h7"/>
-    </svg>Медиана цен аналогов</h3>
-    ${c.reference?`<strong class="price">${rub(c.reference)}</strong>
-    <div class="difference">${diff?`На <b>${rub(Math.abs(diff))} ${diff<0?'дешевле':'дороже'}</b> медианы`:'Цена совпадает с медианой'} · аналогов ${c.peerCount}</div>`:
-    '<div class="difference">Недостаточно данных для сравнения</div>'}
-    <p>${criteria} Если известны поколение и состояние, сравниваем только совпадающие.</p>
-    <small>Оценка нейросети пока недоступна.</small>
+    ${assessment(c,true)}
+    <p>${assessmentText(c)}</p>
+    ${notes.map(note=>`<small>${esc(note)}</small>`).join('')}
   </section>`
 }
 function historyBlock(data){
@@ -149,7 +163,7 @@ async function details(c){
       <div class="overview">
         <section class="box asking">
           <h3>Цена продавца</h3>
-          <div><strong class="price">${rub(c.price)}</strong>${badge(c)}</div>
+          <div><strong class="price">${rub(c.price)}</strong>${priceBadge(c)}</div>
           <p>${summary(c)}</p>
           ${data.url?link(data.url,'Открыть на Авито'):''}
         </section>
