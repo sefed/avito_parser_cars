@@ -15,6 +15,8 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, JSONResponse
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from pricing.listing import estimate_listings
+
 ROOT = Path(__file__).resolve().parent
 DATABASE = ROOT / "output" / "cars.sqlite3"
 HOST = "127.0.0.1"
@@ -117,14 +119,17 @@ def catalog(db):
     equipment = {}
     for key, section, option in db.execute("SELECT listing_id,section,option FROM car_options"):
         equipment.setdefault(key, {}).setdefault(section, []).append(option)
-    rows = db.execute("""
+    tracked = any(row[1] == "is_active" for row in db.execute("PRAGMA table_info(cars)"))
+    tracking_fields = """(SELECT old_price_rub FROM listing_price_history AS h
+                WHERE h.listing_id=cars.id ORDER BY h.id DESC LIMIT 1) AS previous_price,
+               first_seen_at, last_seen_at, is_active""" if tracked else """NULL AS previous_price,
+               detail_fetched_at AS first_seen_at, detail_fetched_at AS last_seen_at, NULL AS is_active"""
+    rows = db.execute(f"""
         SELECT id, title, brand, model, price_rub AS price, year, mileage_km AS km,
                location, body, drive, fuel, transmission AS gearbox, engine_volume AS engine,
                modification, power, generation, trim, color, owners, condition, seller_type,
                steering_wheel, vehicle_passport, seller_rating, published_at, detail_fetched_at,
-               (SELECT old_price_rub FROM listing_price_history AS h
-                WHERE h.listing_id=cars.id ORDER BY h.id DESC LIMIT 1) AS previous_price,
-               first_seen_at, last_seen_at, is_active
+               {tracking_fields}
         FROM cars ORDER BY first_seen_at DESC, id DESC
     """)
     cars = []
@@ -148,7 +153,9 @@ def catalog(db):
 
 def detail(db, listing_id):
     args = (listing_id,)
-    row = db.execute("SELECT url, description, published_at, views, detail_fetched_at, last_checked_at "
+    tracked = any(row[1] == "is_active" for row in db.execute("PRAGMA table_info(listings)"))
+    last_checked = "last_checked_at" if tracked else "NULL AS last_checked_at"
+    row = db.execute(f"SELECT url, description, published_at, views, detail_fetched_at, {last_checked} "
                      "FROM listings WHERE id=?", args).fetchone()
     if not row:
         raise HTTPException(404, "Объявление не найдено")
@@ -168,7 +175,7 @@ def detail(db, listing_id):
         result["seller"]["url"] = avito_link(seller["url"])
     result["history"] = [dict(record) for record in db.execute(
         "SELECT observed_at,old_price_rub,price_rub FROM listing_price_history "
-        "WHERE listing_id=? ORDER BY id DESC", args)]
+        "WHERE listing_id=? ORDER BY id DESC", args)] if tracked else []
     return result
 
 
@@ -193,7 +200,14 @@ async def database_error(request, exc):
 @app.get("/api/cars")
 def get_catalog():
     with database() as db:
-        return catalog(db)
+        cars = catalog(db)
+        raw = [dict(row) for row in db.execute(
+            "SELECT id,title,price_rub,year,mileage_km,location,characteristics,parameters FROM listings")]
+    if raw:
+        estimates = estimate_listings(raw)
+        for car in cars:
+            car["ai_assessment"] = estimates.get(car["id"])
+    return cars
 
 
 @app.get("/api/cars/{listing_id}")

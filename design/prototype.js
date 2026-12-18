@@ -262,6 +262,10 @@ function assess(c,similar){
 
   // Оценку модели показываем только с её собственным заключением.
   const ai=c.ai_assessment
+  if(ai?.price_rub){
+    const tone=ai.verdict==='Ниже оценки'?'fall':ai.verdict==='Выше оценки'?'rise':'level'
+    return {source:'Оценка нейросети',label:ai.verdict,tone,tags,estimate:ai}
+  }
   if(ai?.verdict && ai.explanation){
     const tone=ai.verdict==='Выгодно'?'fall':ai.verdict==='Невыгодно'?'rise':'level'
     return {source:'Оценка нейросети',label:ai.verdict,tone,explanation:ai.explanation,
@@ -275,17 +279,20 @@ function assess(c,similar){
   return {source,...priceComparison(c.delta),tags,moreExpensive}
 }
 function assessment(c,full=false){
-  const {source,label,tone='level',tags,explanation}=c.assessment
+  const {source,label,tone='level',tags,explanation,estimate}=c.assessment
   const title=full?'h3':'div'
-  const showDelta=!full && c.delta!=null && !explanation && c.is_active!==0
-  const change=showDelta?Math.round(c.delta):0
-  return `<${title} class="assessment-title">${icon(explanation?'sparkle':'compare')}${esc(source)}
-      ${showDelta?`<span class="${tone}" title="Отклонение от медианы аналогов">${change>0?'+':''}${change}%</span>`:''}
+  const delta=estimate?estimate.delta_percent:(!explanation&&c.is_active!==0?c.delta:null)
+  const showDelta=!full && delta!=null
+  const change=showDelta?Math.round(delta):0
+  return `<${title} class="assessment-title">${icon(explanation||estimate?'sparkle':'compare')}${esc(source)}
+      ${showDelta?`<span class="${tone}" title="${estimate?'Отклонение от оценки нейросети':'Отклонение от медианы аналогов'}">${change>0?'+':''}${change}%</span>`:''}
     </${title}>
+    ${estimate?`<div class="neural-price"><strong>${rub(estimate.price_rub)}</strong>
+      <small>${estimate.current_market_supported?'Данные':'Историческая оценка'} · ${esc(date(estimate.reference_date))}</small></div>`:''}
     <div class="tags">
       <span class="badge ${tone}">${esc(label)}</span>
       ${tags.map(tag=>`<span class="badge ${tag==='Битый'?'damage':'fact'}">${esc(tag)}</span>`).join('')}
-    </div>`
+    </div>${!full&&c.is_active!==0&&c.ai_assessment?.unavailable?'<small class="neural-note">Нейросеть: оценка недоступна</small>':''}`
 }
 function priceBadge(c){
   if(c.delta==null||c.is_active===0) return ''

@@ -3,14 +3,16 @@ setlocal
 chcp 65001 >nul
 title Autoscope
 pushd "%~dp0" || exit /b 1
-if not exist ".venv\Scripts\python.exe" (
-    echo Не найдено окружение .venv. См. README.md.
+set "WEB_PYTHON=.venv\Scripts\python.exe"
+if exist ".venv-pricing\Scripts\python.exe" set "WEB_PYTHON=.venv-pricing\Scripts\python.exe"
+if not exist "%WEB_PYTHON%" (
+    echo Не найдено окружение Python. См. README.md.
     pause
     exit /b 1
 )
-".venv\Scripts\python.exe" -X utf8 web_app.py --open
+"%WEB_PYTHON%" -X utf8 web_app.py --open
 if errorlevel 1 (
-    echo Проверьте установку библиотек: .venv\Scripts\python.exe -m pip install -r requirements-web.txt
+    echo Проверьте установку библиотек: %WEB_PYTHON% -m pip install -r requirements-web.txt
     pause
 )
 popd

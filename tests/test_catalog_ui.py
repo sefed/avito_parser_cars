@@ -74,6 +74,27 @@ class CatalogUITests(unittest.TestCase):
             self.assertIn("Медиана цен аналогов", page.inner_text(".forecast"))
             self.assertNotIn("Выгодно", page.inner_text(".forecast"))
 
+    def test_historical_neural_price_and_unavailable_estimate(self):
+        rows = [dict(id="1", brand="Audi", model="80", year=1991, price=200000, ai_assessment={
+            "price_rub": 250000, "range_rub": [180000, 320000], "delta_percent": -20,
+            "verdict": "Ниже оценки", "reference_date": "2025-07-13",
+            "current_market_supported": False, "warnings": ["Архивная оценка"]
+        }), dict(id="2", brand="Audi", model="80", year=2026, price=500000, ai_assessment={
+            "unavailable": "Год автомобиля новее обучающих данных."
+        })]
+        with self.catalog(rows) as page:
+            cards = page.locator("article .assessment")
+            self.assertIn("Историческая оценка", cards.first.inner_text())
+            self.assertIn("250", cards.first.inner_text())
+            self.assertIn("-20%", cards.first.inner_text())
+            self.assertIn("оценка недоступна", cards.nth(1).inner_text())
+            page.click('button[data-action="open"][data-id="1"]')
+            self.assertIn("Расчётный диапазон", page.inner_text(".forecast"))
+            self.assertIn("Архивная оценка", page.inner_text(".forecast"))
+            page.keyboard.press("Escape")
+            page.click('button[data-action="open"][data-id="2"]')
+            self.assertIn("Год автомобиля новее обучающих данных.", page.inner_text(".forecast"))
+
     def test_generation_filter(self):
         base = dict(brand="Audi", model="80", price=100000, year=1991)
         rows = [

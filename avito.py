@@ -188,7 +188,10 @@ def parse_search(html: str, url: str) -> tuple[list[Listing], str | None]:
     if not listings and not soup.select_one(EMPTY):
         raise ParseError("Карточки автомобилей не найдены. Проверьте ссылку, категорию и разметку выдачи.")
 
-    next_link = soup.select_one('a[data-marker="pagination-button/next"][href], a[rel~="next"][href]')
+    next_link = soup.select_one(
+        'a[data-marker="pagination-button/nextPage"][href], '
+        'a[data-marker="pagination-button/next"][href], a[rel~="next"][href]'
+    )
     next_url = absolute_url(url, next_link["href"]) if next_link else None
     return list(listings.values()), next_url if next_url and is_avito(next_url) else None
 

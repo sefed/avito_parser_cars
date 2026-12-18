@@ -1,4 +1,6 @@
 /.venv/
+/.venv-parser/
+/.venv-pricing/
 /.idea/
 __pycache__/
 *.py[cod]

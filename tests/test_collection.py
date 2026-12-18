@@ -55,6 +55,22 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual(len(results), 15)
         self.assertEqual(len(loaded), 2)
 
+    def test_next_page_arrow_continues_past_50_until_limit_300(self):
+        urls = [f"{URL}?s=104&p={page}" for page in range(1, 8)]
+        loaded = []
+
+        def load(url):
+            index = urls.index(url)
+            loaded.append(url)
+            html = search_html(index * 50 + 1, 50)
+            html += f'<a data-marker="pagination-button/nextPage" href="?s=104&amp;p={index + 2}"></a>'
+            return html, url
+
+        results = {}
+        collect(load, urls[0], SimpleNamespace(pages=None, limit=300, details=False), results)
+        self.assertEqual(len(results), 300)
+        self.assertEqual(loaded, urls[:6])
+
     def test_repeated_page_does_not_loop_forever(self):
         results = {}
         collect(lambda url: (search_html(1, 12, URL), url), URL,

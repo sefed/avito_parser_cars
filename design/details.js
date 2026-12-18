@@ -112,6 +112,13 @@ function sellerCard(s){
   </section>`
 }
 function assessmentText(c){
+  const ai=c.assessment.estimate
+  if(ai){
+    const delta=ai.delta_percent
+    const diff=delta==null?'Цена продавца не указана.':delta===0?'Цена продавца совпадает с оценкой.':
+      `Цена продавца на <b>${num(Math.abs(delta))}% ${delta<0?'ниже':'выше'}</b> оценки.`
+    return `Расчётный диапазон: <b>${rub(ai.range_rub[0])} – ${rub(ai.range_rub[1])}</b>. ${diff}`
+  }
   if(c.assessment.explanation) return esc(c.assessment.explanation)
   if(c.is_active===0) return 'Объявление больше не участвует в сравнении цен.'
   if(!c.price) return 'Продавец не указал цену. Сравнить предложение с аналогами пока нельзя.'
@@ -127,9 +134,11 @@ function assessmentText(c){
 }
 function valuation(c){
   const notes=[]
+  if(c.assessment.estimate) notes.push(...(c.assessment.estimate.warnings||[]))
+  if(c.is_active!==0 && c.ai_assessment?.unavailable) notes.push('Нейросеть: '+c.ai_assessment.unavailable)
   if(c.condition==='Битый') notes.push('Автомобиль отмечен как битый. Уточните объём повреждений и стоимость ремонта.')
   if(c.km==null) notes.push('Пробег в объявлении не указан.')
-  if(c.is_active!==0 && !c.assessment.explanation && c.year && c.model && c.price){
+  if(c.is_active!==0 && !c.assessment.estimate && !c.assessment.explanation && c.year && c.model && c.price){
     notes.push('Сравниваем ту же модель с разницей в возрасте до двух лет. Учитываем поколение и состояние, если они указаны.')
   }
   return `<section class="box forecast">

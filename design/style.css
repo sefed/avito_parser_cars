@@ -112,6 +112,10 @@ article:focus-within { outline:2px solid var(--blue) }
 .assessment-title { color:#37517e; font-size:13px; font-weight:600 }
 .assessment-title .icon { width:17px; height:17px; color:var(--blue) }
 .assessment-title span { margin-left:auto; background:none; font-weight:700 }
+.neural-price { display:grid; gap:2px; margin-top:7px }
+.neural-price strong { font-size:19px; font-weight:700; color:var(--ink) }
+.neural-price small,.neural-note { color:var(--muted); font-size:12px }
+.neural-note { display:block; margin-top:6px }
 .tags { flex-wrap:wrap; margin-top:7px }
 .tags .badge { padding:3px 8px; font-size:12px; border-radius:6px }
 .tags .damage { color:#a12838; background:#ffe4e8 }
