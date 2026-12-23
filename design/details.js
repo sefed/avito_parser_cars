@@ -152,6 +152,101 @@ function historyBlock(data){
   return `<section class="box history"><h3>История цены</h3>
     ${data.history.map(h=>`<div class="bar">${esc(date(h.observed_at)||'Первая цена')}<b>${rub(h.price_rub)}</b></div>`).join('')}</section>`
 }
+function renderBuyerAdvice(container,data){
+  container.replaceChildren()
+  function element(tag,text,parent=container){
+    const node=document.createElement(tag)
+    node.textContent=text
+    parent.append(node)
+    return node
+  }
+  if(data.question) element('p',data.question)
+  if(Number.isInteger(data.mileage_km)) element('p','Пробег по объявлению — '+num(data.mileage_km)+' км.')
+  if(data.coverage==='model'){
+    element('h4','Возможные слабые места этой версии')
+    element('small','По данным источников; наличие неисправности устанавливают при осмотре.')
+  }else if(data.coverage==='component'){
+    element('h4','Проверки по указанным характеристикам')
+    element('small','Для точной версии пока нет сведений о характерных неисправностях.')
+  }else{
+    element('h4','Общие проверки автомобиля')
+  }
+  const checks=element('ul','')
+  for(const check of data.checks){
+    const item=element('li','',checks)
+    if(data.status==='ok'&&data.focus&&check===data.checks[0]){
+      const priority=element('small','В первую очередь',item)
+      priority.className='advice-priority'
+    }
+    element('strong',check.risk||check.check,item)
+    if(check.risk) element('p','Что проверить: '+check.check,item)
+    if(check.mileage_basis){
+      const label=check.mileage_priority==='high'?'Приоритет по пробегу. ':
+        check.mileage_priority==='below'?'Пробег ниже ориентира. ':''
+      const mileage=element('p',label+check.mileage_basis,item)
+      mileage.className='advice-mileage'
+    }
+    element('p',check.why,item)
+    const source=new URL(check.source)
+    if(source.protocol==='https:'){
+      const labels={review:'Обзор специалистов',schedule:'Регламент / руководство',bulletin:'Бюллетень производителя'}
+      const anchor=element('a',(labels[check.source_kind]||'Источник')+' ↗',item)
+      anchor.href=source.href
+      anchor.target='_blank'
+      anchor.rel='noopener noreferrer'
+    }
+  }
+  if(data.status==='ok'){
+    element('h4','Продавец утверждает')
+    if(data.seller_claims.length){
+      const claims=element('ul','')
+      for(const quote of data.seller_claims) element('li','«'+quote+'»',claims)
+    }else element('small','Подтверждённых технических цитат не выделено.')
+    const details=element('details','')
+    details.className='advice-unknowns'
+    element('summary','Чего не знаем',details)
+    const unknowns=element('ul','',details)
+    for(const unknown of data.unknowns) element('li',unknown,unknowns)
+  }
+  element('small','Рекомендации требуют подтверждения при осмотре автомобиля.')
+}
+function buyerAdvice(c,data,token){
+  if(!data) return
+  const panel=dialog.querySelector('.buyer-advice')
+  panel.hidden=false
+  const content=panel.querySelector('.advice-content')
+  const status=panel.querySelector('.advice-status')
+  const button=panel.querySelector('button')
+  const messages={
+    ok:'Разбор готов.',
+    unavailable:'Локальная модель недоступна. Чек-лист сохранён.',
+    timeout:'Модель не успела ответить. Чек-лист сохранён.',
+    invalid_response:'Ответ модели не прошёл проверку. Чек-лист сохранён.',
+    no_sources:'Подходящих источников по этой теме нет.'
+  }
+  renderBuyerAdvice(content,data)
+  button.addEventListener('click',async()=>{
+    button.disabled=true
+    status.textContent='Локальная модель готовит разбор…'
+    try{
+      const response=await fetch('/api/cars/'+encodeURIComponent(c.id)+'/advice',{
+        method:'POST',headers:{'Content-Type':'application/json'},body:'{}'
+      })
+      if(!response.ok) throw new Error('HTTP '+response.status)
+      const result=await response.json()
+      if(token!==requestNumber||!dialog.open) return
+      if(result.status==='ok') renderBuyerAdvice(content,result)
+      else renderBuyerAdvice(content,data)
+      status.textContent=messages[result.status]||'Разбор недоступен. Чек-лист сохранён.'
+    }catch(error){
+      if(token!==requestNumber||!dialog.open) return
+      renderBuyerAdvice(content,data)
+      status.textContent='Не удалось получить разбор. Чек-лист сохранён.'
+    }finally{
+      if(token===requestNumber&&dialog.open) button.disabled=false
+    }
+  })
+}
 async function details(c){
   const token=++requestNumber
   current=null
@@ -176,7 +271,14 @@ async function details(c){
           <p>${summary(c)}</p>
           ${data.url?link(data.url,'Открыть на Авито'):''}
         </section>
-        ${valuation(c)}${sellerCard(data.seller)}
+        ${valuation(c)}
+        <section class="box buyer-advice" hidden>
+          <h3>Что проверить перед покупкой?</h3>
+          <div class="advice-content"></div>
+          <button type="button" class="advice-explain">Объяснить</button>
+          <p class="advice-status" role="status"></p>
+        </section>
+        ${sellerCard(data.seller)}
         <section class="box address"><h3>Место осмотра</h3>
           <p>${esc(c.location||'Не указано')}</p>
           <small>№ ${esc(c.id)}${data.last_checked_at?' · Проверено '+esc(date(data.last_checked_at)):''}</small>
@@ -184,6 +286,7 @@ async function details(c){
         ${historyBlock(data)}
       </div>
     </div>`
+    buyerAdvice(c,data.advice,token)
     showAngle(0)
     dialog.scrollTop=0
   }catch(error){

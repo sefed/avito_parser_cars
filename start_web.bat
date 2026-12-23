@@ -10,7 +10,11 @@ if not exist "%WEB_PYTHON%" (
     pause
     exit /b 1
 )
-"%WEB_PYTHON%" -X utf8 web_app.py --open
+if "%~1"=="--no-open" (
+    "%WEB_PYTHON%" -X utf8 web_app.py
+) else (
+    "%WEB_PYTHON%" -X utf8 web_app.py --open
+)
 if errorlevel 1 (
     echo Проверьте установку библиотек: %WEB_PYTHON% -m pip install -r requirements-web.txt
     pause

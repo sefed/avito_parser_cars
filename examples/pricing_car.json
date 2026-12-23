@@ -1,0 +1,14 @@
+{
+  "brand": "toyota",
+  "model": "camry",
+  "year": 2018,
+  "mileage_km": 100000,
+  "engine_volume": 2.5,
+  "power": 181,
+  "region": "Москва",
+  "transmission": "АКПП",
+  "fuel": "бензин",
+  "drive": "передний",
+  "body": "седан",
+  "steering": "левый"
+}

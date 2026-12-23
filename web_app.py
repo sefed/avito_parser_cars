@@ -1,6 +1,8 @@
 """Локальный каталог. Чтение снимка SQLite без запуска парсера."""
 import argparse
 import html
+import logging
+import os
 import re
 import sqlite3
 import webbrowser
@@ -13,12 +15,20 @@ from urllib.request import urlopen
 import uvicorn
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, JSONResponse
+from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from pricing.listing import estimate_listings
+from advice import service as advice
+
+try:
+    from pricing.listing import estimate_listings
+except ModuleNotFoundError as exc:
+    if exc.name not in {"pricing", "pricing.listing"}:
+        raise
+    estimate_listings = None
 
 ROOT = Path(__file__).resolve().parent
-DATABASE = ROOT / "output" / "cars.sqlite3"
+DATABASE = Path(os.environ.get("AUTOSCOPE_DATABASE", ROOT / "output" / "cars.sqlite3")).resolve()
 HOST = "127.0.0.1"
 PORT = 8766
 FILES = {"index.html", "style.css", "details.css", "prototype.js", "details.js", "search.js"}
@@ -179,6 +189,21 @@ def detail(db, listing_id):
     return result
 
 
+def advice_car(db, listing_id):
+    row = db.execute("""
+        SELECT title, brand, model, generation, modification, engine_volume,
+               fuel, power, transmission, body, drive, trim, year, mileage_km, description
+        FROM cars WHERE id=?
+    """, (listing_id,)).fetchone()
+    if not row:
+        raise HTTPException(404, "Объявление не найдено")
+    parameters = dict(db.execute("SELECT name,value FROM car_parameters WHERE listing_id=?",
+                                 (listing_id,)))
+    car = dict(row)
+    car["brand"], car["model"] = vehicle_name(car["title"], car["brand"], car["model"])
+    return car, parameters
+
+
 @app.middleware("http")
 async def headers(request, call_next):
     response = await call_next(request)
@@ -203,17 +228,39 @@ def get_catalog():
         cars = catalog(db)
         raw = [dict(row) for row in db.execute(
             "SELECT id,title,price_rub,year,mileage_km,location,characteristics,parameters FROM listings")]
-    if raw:
+    if raw and estimate_listings is not None:
         estimates = estimate_listings(raw)
         for car in cars:
             car["ai_assessment"] = estimates.get(car["id"])
+    elif estimate_listings is None:
+        for car in cars:
+            car["ai_assessment"] = {"unavailable": "Компонент pricing.listing не установлен."}
     return cars
 
 
 @app.get("/api/cars/{listing_id}")
 def get_detail(listing_id: str):
+    buyer_advice = advice.enabled()
     with database() as db:
-        return detail(db, listing_id)
+        result = detail(db, listing_id)
+        if buyer_advice:
+            car, parameters = advice_car(db, listing_id)
+    if buyer_advice:
+        result["advice"] = advice.checklist(car, parameters)
+    return result
+
+
+class AdviceRequest(BaseModel):
+    query: str = Field(default="", max_length=200)
+
+
+@app.post("/api/cars/{listing_id}/advice")
+def car_advice(listing_id: str, body: AdviceRequest = AdviceRequest()):
+    if not advice.enabled():
+        raise HTTPException(404, "Помощник покупателя отключён")
+    with database() as db:
+        car, parameters = advice_car(db, listing_id)
+    return advice.explain(car, parameters, body.query.strip())
 
 
 @app.get("/health")
@@ -243,6 +290,8 @@ def main():
         except OSError:
             pass
     print(f"Автоскоп — {url}\nДля остановки сервера нажмите Ctrl+C.", flush=True)
+    if estimate_listings is None:
+        logging.warning("Каталог запущен без pricing.listing; историческая оценка недоступна.")
     server = uvicorn.Server(uvicorn.Config(app, host=HOST, port=PORT, access_log=False))
     if args.open:
         import threading

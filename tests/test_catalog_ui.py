@@ -19,7 +19,9 @@ class CatalogUITests(unittest.TestCase):
             if name == "api/cars":
                 route.fulfill(json=rows)
             elif name.startswith("api/cars/"):
-                route.fulfill(json=dict(photos=[], parameters={}, equipment={}, seller={}, history=[]))
+                row = next((row for row in rows if row["id"] == name.split("/")[2]), {})
+                route.fulfill(json=dict(photos=[], parameters={}, equipment={}, seller={}, history=[],
+                                        advice=row.get("advice")))
             elif name in ("", "style.css", "details.css", "prototype.js", "details.js", "search.js"):
                 route.fulfill(path=design / (name or "index.html"))
             else:
@@ -74,6 +76,53 @@ class CatalogUITests(unittest.TestCase):
             self.assertIn("Медиана цен аналогов", page.inner_text(".forecast"))
             self.assertNotIn("Выгодно", page.inner_text(".forecast"))
 
+    def test_buyer_advice_late_response_and_text_rendering(self):
+        def checklist(label):
+            return dict(status="checklist", coverage="model", mileage_km=200000,
+                        focus="Риск износа трансмиссии",
+                        checks=[dict(id="specific", check=label, risk="Риск износа трансмиссии",
+                        mileage_priority="high", mileage_basis="Контроль после 100 тыс. км",
+                        why="Причина", source="https://example.com/source", source_kind="review")],
+                        question=None, seller_claims=[], unknowns=[])
+
+        rows = [dict(id=str(i), brand="Audi", model="80", year=1991, price=100000,
+                     advice=checklist("Чек-лист " + str(i))) for i in (1, 2)]
+        with self.catalog(rows) as page:
+            # Hold the first POST until after a different detail dialog opens.
+            page.evaluate("""() => {
+                const original = window.fetch;
+                window.adviceRequests = 0;
+                window.fetch = (url, options) => {
+                    if (!url.endsWith('/advice')) return original(url, options);
+                    window.adviceRequests++;
+                    return new Promise(resolve => {
+                        window.finishAdvice = data => resolve(new Response(JSON.stringify(data)));
+                    });
+                };
+            }""")
+            page.click('button[data-action="open"][data-id="1"]')
+            page.wait_for_selector('.buyer-advice:not([hidden])')
+            self.assertIn("Чек-лист 1", page.inner_text(".buyer-advice"))
+            self.assertIn("Риск износа трансмиссии", page.inner_text(".buyer-advice"))
+            self.assertIn("Приоритет по пробегу", page.inner_text(".buyer-advice"))
+            self.assertEqual(page.evaluate("window.adviceRequests"), 0)
+            page.click(".advice-explain")
+            page.wait_for_function("window.adviceRequests === 1")
+            page.keyboard.press("Escape")
+            page.click('button[data-action="open"][data-id="2"]')
+            page.wait_for_selector('.buyer-advice:not([hidden])')
+            response = dict(checklist("Старый ответ"), status="ok", seller_claims=["<b>Цитата</b>"])
+            page.evaluate("data => window.finishAdvice(data)", response)
+            page.wait_for_timeout(100)
+            self.assertIn("Чек-лист 2", page.inner_text(".buyer-advice"))
+            self.assertNotIn("Старый ответ", page.inner_text(".buyer-advice"))
+            page.click(".advice-explain")
+            page.wait_for_function("window.adviceRequests === 2")
+            page.evaluate("data => window.finishAdvice(data)", response)
+            page.wait_for_function("document.querySelector('.advice-status').textContent === 'Разбор готов.'")
+            self.assertIn("<b>Цитата</b>", page.inner_text(".buyer-advice"))
+            self.assertEqual(page.locator(".advice-content b").count(), 0)
+
     def test_historical_neural_price_and_unavailable_estimate(self):
         rows = [dict(id="1", brand="Audi", model="80", year=1991, price=200000, ai_assessment={
             "price_rub": 250000, "range_rub": [180000, 320000], "delta_percent": -20,
@@ -127,7 +176,9 @@ class CatalogUITests(unittest.TestCase):
             self.assertEqual(cards.count(), 0)
             page.fill('[name=price1]', '')
             page.click('a[href="#compare"]')
+            page.wait_for_selector('header a[href="#compare"].active')
             page.click('nav a[href="#catalog"]')
+            page.wait_for_selector('nav a[href="#catalog"].active')
             self.assertEqual(generation.input_value(), 'B4 (1991—1996)')
             self.assertEqual(cards.count(), 2)
             page.select_option('[name=model]', 'Q7')
